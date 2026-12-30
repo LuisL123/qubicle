@@ -2,7 +2,7 @@ version: "0.2"
 name: qubicle
 summary: >
   Luis's personal team: one orchestrator, three builders, one reviewer.
-  Work comes from GitHub Issues, lands as PRs, and reaches Luis via qb.
+  Work comes from GitHub Issues, ships as reviewed commits, and reaches Luis via qb.
 
 culture_file: CULTURE.md
 

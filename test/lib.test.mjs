@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseArgs, checksGreen, protectedHits, missedDigest, staleDigests, quietSinceLastDigest, delegatedMergeProblems, reaskChurn, needsFreshLaunch, atInteractivePrompt } from "../bin/lib.mjs";
+import { parseArgs, checksGreen, protectedHits, missedDigest, staleDigests, quietSinceLastDigest, delegatedMergeProblems, reaskChurn, needsFreshLaunch, atInteractivePrompt, githubRepoFromRemote, directPushProblems, directBranchRuleProblem } from "../bin/lib.mjs";
 
 // ---------- parseArgs ----------
 
@@ -294,4 +294,30 @@ test("needsFreshLaunch / atInteractivePrompt match OpenRig's refusals", () => {
   assert.ok(!needsFreshLaunch("already running"));
   assert.ok(atInteractivePrompt("Refused: 'lead-orchestrator@qubicle' is at an interactive prompt (selection_prompt)."));
   assert.ok(!atInteractivePrompt("Refused: The bound foreground is an idle shell"));
+});
+
+
+test("githubRepoFromRemote accepts canonical GitHub HTTPS and SSH only", () => {
+  for (const url of ["https://github.com/LuisL123/qubicle.git", "git@github.com:LuisL123/qubicle.git", "ssh://git@github.com/LuisL123/qubicle", "https://github.com/LuisL123/qubicle"]) assert.equal(githubRepoFromRemote(url), "luisl123/qubicle");
+  for (const url of ["https://github.com.evil/LuisL123/qubicle", "file:///tmp/qubicle", "https://example.com/LuisL123/qubicle.git", "https://github.com/LuisL123/qubicle.git?x=y"]) assert.equal(githubRepoFromRemote(url), null);
+});
+const direct = () => ({ policy: "owned", seat: REV, reviewer: REV, orchestrator: ORCH, approval: { by: REV, sha: HEAD, base: "b".repeat(40), target: "main", tests: "npm test" }, sha: HEAD, base: "b".repeat(40), target: "main", files: ["src/a.py"] });
+test("direct delivery: reviewed owned and delegated commits pass only for the responsible seat", () => {
+  assert.deepEqual(directPushProblems(direct()), []);
+  assert.deepEqual(directPushProblems({ ...direct(), policy: "delegated", seat: ORCH }), []);
+  assert.match(directPushProblems({ ...direct(), seat: ORCH })[0], /only review-codex/);
+  assert.match(directPushProblems({ ...direct(), policy: "delegated" })[0], /only lead-orchestrator/);
+  assert.match(directPushProblems({ ...direct(), policy: "shared" })[0], /shared repo/);
+});
+test("direct delivery: approvals are pinned to commit, target, base, reviewer and test evidence", () => {
+  for (const approval of [null, { ...direct().approval, by: ORCH }, { ...direct().approval, tests: "" }, { ...direct().approval, sha: "c".repeat(40) }, { ...direct().approval, base: HEAD }, { ...direct().approval, target: "wrong" }]) assert.notEqual(directPushProblems({ ...direct(), approval }).length, 0);
+  assert.match(directPushProblems({ ...direct(), files: ["agents/a.md"], protectedPatterns: ["agents/"] })[0], /protected files/);
+});
+test("branch protections: only confirmed no-rule or non-fast-forward/deletion rules permit direct delivery", () => {
+  assert.equal(directBranchRuleProblem({ protectedBranch: false, rules: [], legacy: null }), null);
+  assert.equal(directBranchRuleProblem({ protectedBranch: true, rules: [{ type: "non_fast_forward" }, { type: "deletion" }], legacy: null }), null);
+  assert.match(directBranchRuleProblem({ protectedBranch: true, rules: [], legacy: null }), /not qualified/);
+  assert.match(directBranchRuleProblem({ protectedBranch: true, rules: [{ type: "pull_request" }] }), /requires a pull request/);
+  assert.match(directBranchRuleProblem({ protectedBranch: true, rules: [], legacy: { required_pull_request_reviews: {} } }), /requires a pull request/);
+  assert.match(directBranchRuleProblem({ protectedBranch: false, rules: [{ type: "required_status_checks" }] }), /not qualified/);
 });

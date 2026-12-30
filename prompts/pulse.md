@@ -1,6 +1,6 @@
 # Pulse ({{NOW}}, Luis is {{MODE}})
 
-Compare the current state (OpenRig queue, open PRs in {{REPOS}}, `qb inbox`)
+Compare the current state (OpenRig queue, pending delivery and exception PRs in {{REPOS}}, `qb inbox`)
 against the last digest ({{LAST}}).
 
 If nothing meaningful changed, write nothing and reply NOOP.

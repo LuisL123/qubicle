@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// qb: Qubicle helper. Mode, asks, notifications, worktrees, merge policy, digests.
+// qb: Qubicle helper. Mode, asks, notifications, worktrees, delivery policy, digests.
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { parseArgs, checksGreen, protectedHits, missedDigest, staleDigests, quietSinceLastDigest, delegatedMergeProblems, reaskChurn, needsFreshLaunch, atInteractivePrompt } from "./lib.mjs";
+import { parseArgs, checksGreen, protectedHits, missedDigest, staleDigests, quietSinceLastDigest, delegatedMergeProblems, reaskChurn, needsFreshLaunch, atInteractivePrompt, githubRepoFromRemote, directPushProblems, directBranchRuleProblem } from "./lib.mjs";
 
 const ROOT = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "..");
 const HOME = process.env.QUBICLE_HOME || path.join(os.homedir(), ".qubicle");
@@ -700,13 +700,14 @@ function policyOf(repo) {
   checkRepo(repo);
   const entry = loadRepos().find((r) => r.repo?.toLowerCase() === repo.toLowerCase());
   if (!entry) return { policy: "shared", reason: "not listed in repos.yaml" };
-  // delegated: the orchestrator merges, after the reviewer's approval of the exact head commit.
+  // delegated: the orchestrator ships after independent review of the exact commit.
   // No owner or contributor check: the repo carries upstream history by design.
-  if (entry.policy === "delegated") return { policy: "delegated", reason: "listed as delegated: the orchestrator merges after review-codex approves the head commit" };
+  if (entry.policy === "delegated") return { policy: "delegated", reason: "listed as delegated: the orchestrator ships after review-codex approves the exact commit" };
   if (entry.policy !== "owned") return { policy: "shared", reason: "listed as shared" };
   const me = gh(["api", "user", "--jq", ".login"]).toLowerCase();
   if (repo.split("/")[0].toLowerCase() !== me) return { policy: "shared", reason: `owner is not ${me}` };
-  const out = tryRun("gh", ["api", `repos/${repo}/contributors`, "--paginate", "--jq", ".[].login"]) ?? "";
+  const out = tryRun("gh", ["api", `repos/${repo}/contributors`, "--paginate", "--jq", ".[].login"]);
+  if (out === null) return { policy: "shared", reason: "could not verify contributors" };
   const others = out.split("\n").filter(Boolean)
     .filter((l) => !l.endsWith("[bot]") && l.toLowerCase() !== me);
   if (others.length) return { policy: "shared", reason: `other contributors: ${others.slice(0, 5).join(", ")}` };
@@ -747,15 +748,108 @@ function cmdWt([repo, branch, ...rest]) {
   console.log(wt);
 }
 
-// ---------- review / merge ----------
+// ---------- direct delivery ----------
+
+function directCandidate(repo, sha, target, { confirmRemote = false } = {}) {
+  checkRepo(repo);
+  if (!/^[a-f0-9]{40}$/.test(sha || "")) die("use the full reviewed commit SHA (git rev-parse HEAD)");
+  const git = (...a) => run("git", a);
+  const root = fs.realpathSync(git("rev-parse", "--show-toplevel"));
+  const allowedRoot = path.join(WORK, "wt", repo.replace("/", "__"));
+  const rel = path.relative(allowedRoot, root);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) die("run this in the repo's qb wt worktree");
+  for (const args of [["remote", "get-url", "--all", "origin"], ["remote", "get-url", "--all", "--push", "origin"]]) {
+    const urls = git(...args).split("\n");
+    if (urls.length !== 1 || githubRepoFromRemote(urls[0]) !== repo.toLowerCase()) die("origin does not match the intended GitHub repository");
+  }
+  const meta = JSON.parse(gh(["repo", "view", repo, "--json", "nameWithOwner,defaultBranchRef,viewerPermission"]));
+  if (meta.nameWithOwner?.toLowerCase() !== repo.toLowerCase()) die("GitHub repository identity does not match");
+  if (!["WRITE", "MAINTAIN", "ADMIN"].includes(meta.viewerPermission)) die("GitHub account does not have verified write permission");
+  target ||= meta.defaultBranchRef?.name;
+  if (typeof target !== "string" || !target || target.startsWith("-") || !tryRun("git", ["check-ref-format", "--branch", target])) die("invalid or missing target branch");
+  const entry = loadRepos().find((r) => r.repo?.toLowerCase() === repo.toLowerCase());
+  if (target !== meta.defaultBranchRef?.name && !(entry?.direct_branches || []).includes(target)) die("non-default target is not authorized in repos.yaml direct_branches");
+  if (git("rev-parse", "HEAD") !== sha) die("worktree HEAD differs from the reviewed SHA");
+  if (git("status", "--porcelain")) die("worktree has uncommitted changes; commit or clean up before review");
+  const ref = "refs/heads/" + target;
+  // Read the remote each time. No stale origin/main or automatic merge/rebase.
+  const tip = () => {
+    const matching = git("ls-remote", "--exit-code", "--heads", "origin", ref).split("\n").filter((line) => line.endsWith("\t" + ref));
+    if (matching.length !== 1 || !/^[a-f0-9]{40}\t/.test(matching[0])) die("could not verify the target branch tip");
+    return matching[0].split("\t")[0];
+  };
+  const base = tip();
+  if (base === sha) die("commit is already on the target branch");
+  if (spawnSync("git", ["merge-base", "--is-ancestor", base, sha]).status !== 0) die("target is not an ancestor of this commit; fetch/rebase and review again");
+  const files = new Set();
+  // Include each commit, not merely the final diff; protect changes hidden by a revert or rename.
+  for (const commit of git("rev-list", base + ".." + sha).split("\n")) {
+    const out = execFileSync("git", ["diff-tree", "-m", "--root", "--no-commit-id", "--no-renames", "--name-only", "-z", "-r", commit], { encoding: "utf8" });
+    for (const file of out.split("\0").filter(Boolean)) files.add(file);
+  }
+  if (confirmRemote) {
+    const endpoint = "repos/" + repo + "/branches/" + encodeURIComponent(target);
+    const branch = JSON.parse(gh(["api", endpoint]));
+    if (branch.name !== target || typeof branch.protected !== "boolean" || branch.commit?.sha !== base) die("target branch details changed or could not be verified");
+    const rules = JSON.parse(gh(["api", "repos/" + repo + "/rules/branches/" + encodeURIComponent(target)]));
+    if (Array.isArray(rules) && rules.some((r) => r.type === "pull_request")) die("remote branch requires a pull request; use the PR fallback");
+    let legacy = null;
+    if (branch.protected) {
+      try { legacy = JSON.parse(gh(["api", endpoint + "/protection"])); }
+      catch (e) { if (!/HTTP 404\b/.test(e.stderr?.toString() || "")) die("could not verify legacy branch protections; report the blocker"); }
+    }
+    const problem = directBranchRuleProblem({ protectedBranch: branch.protected, rules, legacy });
+    if (problem) die(problem);
+  }
+  return { target, base, ref, files: [...files], tip, entry };
+}
+
+function directApprovalFile(repo, target, sha) {
+  return p("approvals", "direct", crypto.createHash("sha256").update(JSON.stringify([repo.toLowerCase(), target, sha])).digest("hex") + ".json");
+}
+
+function cmdApproveCommit([repo, sha, ...rest]) {
+  const { opts } = parseArgs(rest);
+  if (process.env.OPENRIG_SESSION_NAME !== REVIEWER) die("only " + REVIEWER + " approves direct commits");
+  if (typeof opts.tests !== "string" || !opts.tests.trim()) die('usage: qb approve-commit <owner/repo> <sha> --tests "<what passed>" [--target branch]');
+  const policy = policyOf(repo);
+  if (!["owned", "delegated"].includes(policy.policy)) die("shared repo (" + policy.reason + "); ask Luis for repo-specific permission before delivery");
+  const { target, base, files, entry } = directCandidate(repo, sha, opts.target);
+  const hits = protectedHits(files, entry?.protected);
+  if (hits.length) die("touches protected files (" + hits.join(", ") + "): Luis must authorize and ship this change");
+  writeJson(directApprovalFile(repo, target, sha), { by: REVIEWER, repo, target, base, sha, tests: opts.tests.trim(), at: now() });
+  console.log("approved " + sha.slice(0, 7) + " for " + target + " at " + base.slice(0, 7) + "; next: qb push " + repo + " " + sha + " --target " + target);
+}
+
+function cmdPush([repo, sha, ...rest]) {
+  const { opts } = parseArgs(rest);
+  const { policy, reason } = policyOf(repo);
+  const seat = process.env.OPENRIG_SESSION_NAME || "";
+  if (!["owned", "delegated"].includes(policy)) die("shared repo (" + reason + "); no automatic push or PR, ask Luis");
+  if (seat !== (policy === "delegated" ? ORCH : REVIEWER)) die("only " + (policy === "delegated" ? ORCH : REVIEWER) + " ships " + policy + " changes");
+  const { target, base, ref, files, tip, entry } = directCandidate(repo, sha, opts.target, { confirmRemote: true });
+  const approval = readJson(directApprovalFile(repo, target, sha), null);
+  const problems = directPushProblems({ policy, seat, reviewer: REVIEWER, orchestrator: ORCH, approval, sha, base, target, files, protectedPatterns: entry?.protected || [] });
+  if (problems.length) die("refusing to push " + repo + ":\n  - " + problems.join("\n  - "));
+  if (tip() !== base) die("target moved since review; fetch/rebase and review again");
+  // Exact reviewed object, explicit ref, ordinary fast-forward push. Never force or bypass.
+  run("git", ["push", "--no-follow-tags", "origin", sha + ":" + ref]);
+  if (tip() !== sha) die("remote tip changed after push; inspect history before retrying");
+  const url = "https://github.com/" + repo + "/commit/" + sha;
+  feed({ level: "info", text: "Pushed " + repo + "@" + target + ": " + url });
+  console.log("pushed " + url + "; monitor remote CI (if configured)");
+}
+
+// ---------- PR fallback (only when required or requested) ----------
 
 function cmdApprove([repo, pr, ...rest]) {
   checkRepo(repo);
   if (!pr) die('usage: qb approve <owner/repo> <pr> [--note "..."]');
   const { opts } = parseArgs(rest);
   const pol = policyOf(repo);
-  // delegated: record the head commit being approved; a later push makes the approval stale. No labels on the shared repo.
-  const sha = pol.policy === "delegated" ? gh(["pr", "view", pr, "-R", repo, "--json", "headRefOid", "--jq", ".headRefOid"]) : undefined;
+  if (process.env.OPENRIG_SESSION_NAME !== REVIEWER) die("only " + REVIEWER + " approves PRs");
+  // The PR fallback also pins review to the exact head to prevent stale approvals.
+  const sha = gh(["pr", "view", pr, "-R", repo, "--json", "headRefOid", "--jq", ".headRefOid"]);
   writeJson(p("approvals", `${repo.replace("/", "__")}#${pr}.json`), { repo, pr, by: process.env.OPENRIG_SESSION_NAME || "luis", at: now(), note: opts.note || null, ...(sha ? { sha } : {}) });
   if (pol.policy === "owned") {
     tryRun("gh", ["label", "create", APPROVED_LABEL, "-R", repo, "--color", "2da44e", "--description", "Reviewed by Qubicle", "--force"]);
@@ -775,15 +869,18 @@ function cmdMerge([repo, pr]) {
   if (pol.policy === "delegated") return mergeDelegated(repo, pr);
   if (pol.policy !== "owned") die(`refusing: ${repo} is shared (${pol.reason}). Ask Luis.`);
 
+  if (process.env.OPENRIG_SESSION_NAME !== REVIEWER) die("only " + REVIEWER + " merges owned PRs");
   let info;
   for (let i = 0; i < 6; i++) {
-    info = JSON.parse(gh(["pr", "view", pr, "-R", repo, "--json", "state,isDraft,mergeable,labels,statusCheckRollup,url"]));
+    info = JSON.parse(gh(["pr", "view", pr, "-R", repo, "--json", "state,isDraft,mergeable,labels,headRefOid,statusCheckRollup,url"]));
     if (info.mergeable !== "UNKNOWN") break;
     spawnSync("sleep", ["3"]);
   }
   const problems = [];
   if (info.state !== "OPEN") problems.push(`PR is ${info.state.toLowerCase()}`);
   if (info.isDraft) problems.push("PR is a draft");
+  const approval = readJson(p("approvals", repo.replace("/", "__") + "#" + pr + ".json"), null);
+  if (approval?.by !== REVIEWER || !approval?.sha || approval.sha !== info.headRefOid) problems.push("reviewed PR head changed or approval missing; reviewer must approve again");
   if (!info.labels.some((l) => l.name === APPROVED_LABEL)) problems.push(`missing ${APPROVED_LABEL} (run qb approve first)`);
   if (info.mergeable !== "MERGEABLE") problems.push(`not mergeable (${info.mergeable.toLowerCase()})`);
   problems.push(...checksGreen(info.statusCheckRollup));
@@ -795,7 +892,7 @@ function cmdMerge([repo, pr]) {
   }
   if (problems.length) die(`refusing to merge ${repo}#${pr}:\n  - ${problems.join("\n  - ")}`);
 
-  gh(["pr", "merge", pr, "-R", repo, "--squash", "--delete-branch"]);
+  gh(["pr", "merge", pr, "-R", repo, "--squash", "--delete-branch", "--match-head-commit", info.headRefOid]);
   feed({ level: "info", text: `Merged ${info.url}` });
   console.log(`merged ${info.url}`);
 }
@@ -974,8 +1071,10 @@ const HELP = `qb: Qubicle helper
   qb notify "<text>" [--level info|digest|urgent] [--file f]
   qb wt <owner/repo> <branch> [--base main]      worktree path for a branch
   qb policy <owner/repo>                         owned, shared or delegated
-  qb approve <owner/repo> <pr>                   mark reviewed
-  qb merge <owner/repo> <pr>                     merge if owned (or delegated: orchestrator only), approved, green
+  qb approve-commit <owner/repo> <sha> --tests "<what passed>" [--target branch]  review exact commit
+  qb push <owner/repo> <sha> [--target branch]   reviewed fast-forward delivery
+  qb approve <owner/repo> <pr>                   PR fallback: mark reviewed
+  qb merge <owner/repo> <pr>                     PR fallback: approved, green, owned/delegated only
   qb digest morning|evening|pulse                ask the orchestrator for a digest
   qb workspaces                                  local (non-GitHub) workspaces
   qb close <id> "why"                            retire a stale or superseded ask
@@ -985,7 +1084,7 @@ const [cmd, ...args] = process.argv.slice(2);
 const table = {
   status: cmdStatus, mode: cmdMode, inbox: cmdInbox, answer: cmdAnswer, close: cmdClose, heal: cmdHeal, feed: cmdFeed,
   ask: cmdAsk, notify: cmdNotify, wt: cmdWt, policy: cmdPolicy, approve: cmdApprove,
-  merge: cmdMerge, digest: cmdDigest, open: cmdOpen, relaunch: cmdRelaunch, workspaces: cmdWorkspaces,
+  "approve-commit": cmdApproveCommit, push: cmdPush, merge: cmdMerge, digest: cmdDigest, open: cmdOpen, relaunch: cmdRelaunch, workspaces: cmdWorkspaces,
   goal: cmdGoal, decide: cmdDecide, propose: cmdPropose, tick: cmdTick, critique: cmdCritique, blind: cmdBlind, watch: cmdWatch, sandbox: cmdSandbox, usage: cmdUsage,
 };
 if (!cmd || cmd === "help" || cmd === "-h" || cmd === "--help") console.log(HELP);

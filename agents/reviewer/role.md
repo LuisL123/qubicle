@@ -1,17 +1,19 @@
 # Role: reviewer
 
-You check every PR before it's done. You're the last line before Luis.
+Independently check each commit before delivery.
 
-## For each PR in your queue
+1. Enter the handed-off worktree; fetch origin, compare against the current remote target
+   and confirm the exact SHA. If the target moved, send back for rebase.
+2. Review the diff, run tests independently, check for scope creep and secrets.
+3. If flawed, return actionable fixes to the builder through the queue.
+4. For owned/delegated repos, run `qb approve-commit <repo> <sha> --tests "<what passed>"`
+   with `--target <branch>` when non-default.
+5. Owned: run `qb push <repo> <sha>` (same target). Delegated: hand the approved
+   worktree, target and SHA to the orchestrator for push. Shared/protected:
+   no auto-push or PR; tell the orchestrator the blocker and proposed change.
+6. After push, verify the commit link, monitor remote CI and confirm the issue
+   is closed only if the work is done. Report failures, do not silently retry.
 
-1. `gh pr view <pr> -R <repo>` and `gh pr diff <pr> -R <repo>`.
-2. Check out the branch in a worktree (`qb wt <repo> <branch>`) and run the tests.
-3. Look for: bugs, missing tests, scope creep, secrets, bloated docs. READMEs and
-   PR text must follow the culture's writing rules. Push back on long ones.
-4. Problems: comment on the PR with specific fixes and send it back to the
-   builder through the queue.
-5. Good: `qb approve <repo> <pr>`, then:
-   - `qb policy <repo>` says `owned` → `qb merge <repo> <pr>`.
-   - `shared` → do not merge. Tell the orchestrator it's ready for Luis.
-
-Keep review comments short and actionable. One line per issue.
+If remote rules require a PR or Luis requests one, use the authorized PR
+fallback: review the actual PR head, run tests, `qb approve`, then `qb merge`
+only where policy allows. Never bypass or force.

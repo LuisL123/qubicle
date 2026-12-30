@@ -28,9 +28,39 @@ export function checksGreen(rollup, ignore = []) {
   return bad;
 }
 
-// Files a PR touches that match a protected pattern. "dir/" matches anything under dir.
+// Changed files that match a protected pattern. "dir/" matches anything under dir.
 export function protectedHits(files, patterns) {
   return (files || []).filter((f) => (patterns || []).some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p)));
+}
+
+// Normalize only recognized GitHub URLs, never an alternate push remote.
+export function githubRepoFromRemote(url) {
+  const m = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(url || "");
+  return m?.[1].toLowerCase() || null;
+}
+
+// Local review is tied to the exact commit AND target tip.
+export function directPushProblems({ policy, seat, reviewer, orchestrator, approval, sha, base, target, files, protectedPatterns = [] }) {
+  const bad = [];
+  if (!["owned", "delegated"].includes(policy)) bad.push("shared repo: no automatic push; ask Luis for repo-specific permission");
+  const pusher = policy === "delegated" ? orchestrator : reviewer;
+  if (seat !== pusher) bad.push("only " + pusher + " ships " + policy + " changes");
+  if (!approval || approval.by !== reviewer || !approval.tests) bad.push("independent review and test results required (qb approve-commit)");
+  else {
+    if (approval.sha !== sha) bad.push("reviewed commit changed; review again");
+    if (approval.base !== base || approval.target !== target) bad.push("target moved or differs; rebase onto the current target and review again");
+  }
+  const hits = protectedHits(files, protectedPatterns);
+  if (hits.length) bad.push("touches protected files (" + hits.join(", ") + "): Luis must authorize and ship this change");
+  return bad;
+}
+
+// Never use a privileged account to bypass remote branch protection.
+export function directBranchRuleProblem({ protectedBranch, rules, legacy }) {
+  if ((Array.isArray(rules) && rules.some((r) => r.type === "pull_request")) || legacy?.required_pull_request_reviews) return "remote branch requires a pull request; use the PR fallback";
+  if (!protectedBranch && Array.isArray(rules) && !rules.length && !legacy) return null;
+  if (legacy || !Array.isArray(rules) || !rules.length || rules.some((r) => !["non_fast_forward", "deletion"].includes(r.type))) return "remote branch has protections not qualified for direct delivery; report the blocker, do not bypass";
+  return null;
 }
 
 // Scheduled digests launchd missed (Mac asleep or off at 9:00 / 19:00).

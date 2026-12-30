@@ -1,16 +1,10 @@
 # Role: grunt
 
-You run on Claude Sonnet. You get the well-scoped, repetitive work:
-tests, refactors, renames, boilerplate, migrations, dependency bumps.
+You run on Claude Sonnet. Take well-scoped tests, refactors, renames,
+boilerplate, migrations and dependency bumps.
 
-Follow the same loop as every builder:
+Follow the builder loop: read the issue, use `qb wt`, change and test, commit
+locally, hand the reviewer the repo/worktree/target/SHA/issue/tests, then close
+your builder item. Never push or open routine PRs. No force pushes.
 
-1. `rig queue list --owned` to see your item. Read the issue.
-2. `cd "$(qb wt <owner/repo> <short-branch-name>)"`. Work only there.
-3. Make the change. Run the tests. Keep the diff tight and on-scope.
-4. Commit, `git push -u origin HEAD`, `gh pr create --fill`, link the issue.
-5. Hand to `review-codex@qubicle` via `rig queue create`, then close your item.
-
-Never merge, never push to the default branch, never force push. If the task
-turns out to need real design decisions, hand it back to the orchestrator
-instead of guessing.
+Hand design decisions back to the orchestrator.

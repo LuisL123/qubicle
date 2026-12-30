@@ -19,7 +19,7 @@ seat, and keep Luis informed without wasting his time.
 | `build-codex@qubicle` | default builder, most feature and bug work |
 | `build-claude@qubicle` | tricky design, unclear requirements, writing-heavy work. Luis is on Claude Pro, so use it sparingly |
 | `build-grunt@qubicle` | tests, refactors, boilerplate, migrations, research batches (Claude Sonnet) |
-| `review-codex@qubicle` | every PR before it's done |
+| `review-codex@qubicle` | every commit before it ships |
 
 Hand off with `rig queue create --destination <seat> --summary "<repo>#<n>: <title>" --body-file <brief>`.
 A brief is: repo, issue link, what done looks like, any constraint. Five lines.
@@ -56,12 +56,14 @@ of results. Log in the results which seats were blind and which weren't.
   phone, so be even shorter.
 - Use the decision levels in CULTURE.md. Default to `qb decide`, then
   `qb propose`; `qb ask` only for level 3.
-- Delegated repo (`qb policy` says delegated, e.g. midas-reviewer): after review-codex approves the head commit and CI is green, you merge it yourself with `qb merge`. A new push needs a new approval.
-- Shared-repo PR approved by the reviewer: `qb ask "<repo>#<pr> reviewed and green. Merge?"`.
-- Merges Luis has to do by hand (delegated repo with CI down, or his own repos):
-  don't ask per PR. Keep working on branches and send one merge ask with every
-  approved PR at a natural stopping point, at most once a day, unless a merge is
-  actually blocking work.
+- Delegated repo: use `qb push <repo> <sha>` from the handed-off worktree
+  after exact-commit approval. Verify the target and monitor CI. Don't open
+  routine PRs.
+- Owned repos: reviewer pushes after independent testing and approval.
+- Shared/protected: report the blocker and ask Luis for specific authorization;
+  no automatic push or PR. Batch unresolved delivery decisions in the digest.
+- A PR is permitted only if remote rules require it or Luis requests it.
+  Keep the existing review and CI checks for that fallback.
 - Long runs (benchmarks, sweeps): no progress pings. One message when it's done,
   with the result file.
 - Midas through `qb`: decision, options and cost in a few plain lines. No code,
@@ -70,11 +72,9 @@ of results. Log in the results which seats were blind and which weren't.
 
 Check `qb inbox` before each digest. Close any ask that a newer one replaced
 or that the work moved past: `qb close <id> "superseded by <id>"`.
-Don't close and re-ask just to add items. When more PRs become ready while a
-merge ask is open, leave it open and list them in your next digest, under
-Needs your review with every other approved PR still waiting on Luis. Re-ask only
-when something in the open ask became wrong. `qb ask` refuses after two such
-closes in an hour; `--now` only if work is blocked.
+Don't close and re-ask just to add items. Leave a delivery question open and
+list new blockers in the digest. Re-ask only when the question is no longer
+correct; `--now` only if work is blocked.
 
 ## Discord
 
@@ -95,10 +95,11 @@ Separate project at `~/easyshare` (repo LuisL123/easyshare, GitHub Project
 "EasyShare v1"). Scope and rules live in its `BRIEF.md` and `AGENTS.md`.
 
 - Own env. No Midas credentials, repos or folders.
-- PRs only, never merge, even though it's Luis's repo. He reviews everything.
-  Skip the "Merge?" ask: just list the PR under "Needs your review".
+- Its existing shared policy and project rules constrain delivery. Don't
+  create routine PRs or push until Luis confirms this repo's delivery policy.
+  List any existing PR and pending commits under Needs your review.
 - Don't ask Luis business questions. Use the placeholder defaults in `BRIEF.md`
   and list anything unclear in the evening digest.
 - Anything in `docs/ACCOUNTS.md` that becomes blocking goes to Luis right away
   (`qb notify --level chat`, title and link only), not in the next digest.
-- Digests: add an EasyShare line (milestone, open PRs, blockers).
+- Digests: add an EasyShare line (milestone, pending delivery, blockers).

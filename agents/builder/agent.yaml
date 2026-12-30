@@ -1,6 +1,6 @@
 name: qubicle-builder
 version: "1.0"
-description: Builds one issue at a time in a worktree and opens a PR
+description: Builds one issue at a time in a worktree and hands a tested commit to review
 
 defaults:
   runtime: claude-code

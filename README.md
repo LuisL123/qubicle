@@ -1,6 +1,6 @@
 # Qubicle
 
-A 5-seat [OpenRig](https://openrig.dev) team that works GitHub Issues into PRs
+A 5-seat [OpenRig](https://openrig.dev) team that works GitHub Issues into reviewed commits
 while you watch, or while you're away.
 
 | Seat | Runs on | Job |
@@ -9,7 +9,7 @@ while you watch, or while you're away.
 | `build-codex` | Codex | main builder |
 | `build-claude` | Claude Code | hard or writing-heavy work |
 | `build-grunt` | Claude Code (Sonnet) | tests, refactors, boilerplate |
-| `review-codex` | Codex | reviews every PR, merges owned repos |
+| `review-codex` | Codex | reviews commits, pushes owned repos |
 
 ## Setup (macOS)
 
@@ -100,9 +100,9 @@ Running seats switch to new versions on their next restart. Paths under
 
 ## Rules
 
-- All work happens in worktrees under `work/` and lands as PRs.
-- `owned` repos: reviewer merges after approval and green CI.
-- `shared` repos (Midas, anything with other contributors): you merge.
-- `delegated` repos (midas-reviewer): the orchestrator merges after review-codex approves the head commit.
+- Work in isolated worktrees. Ship reviewed commits directly with `qb push`, not routine PRs.
+- Owned: reviewer tests and approves with `qb approve-commit`, then pushes. Delegated: orchestrator pushes the reviewed SHA.
+- Changed target or SHA: review again. Monitor CI after shipping. No force pushes.
+- Shared/protected: Luis must authorize and ship. PRs only when required by the remote or requested.
 - Local workspaces (non-git folders): edited in place, no PRs, costly runs need your OK.
 - Docs stay short. See `CULTURE.md`.

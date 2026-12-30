@@ -1,6 +1,6 @@
 name: qubicle-reviewer
 version: "1.0"
-description: Reviews PRs, approves or requests changes, merges owned repos
+description: Reviews commits, approves or requests changes, ships owned repos
 
 defaults:
   runtime: codex

@@ -5,7 +5,7 @@ orchestrator routes it. Everyone else builds, reviews, and reports back.
 
 ## Writing for humans
 
-This applies to anything a person reads: READMEs, docs, PR descriptions,
+This applies to anything a person reads: READMEs, docs, commit summaries, PR descriptions,
 issues, commit messages, digests, questions to Luis. It does not apply to code.
 
 - Short and direct. Write for a dev who just landed here: what this is, how to
@@ -25,23 +25,24 @@ Luis would rather fix something too short than read something too long.
 - The orchestrator assigns work through the OpenRig queue. One owner per item.
 - Every code change happens in a worktree from `qb wt <owner/repo> <branch>`.
   Never edit a clone's default branch directly.
-- Every change lands through a PR. No direct pushes to main, no force pushes.
+- Every change ships by reviewed direct fast-forward push where authorized.
 
-## Merging
+## Shipping
 
-Run `qb policy <owner/repo>` before merging anything.
-
-- `owned` (Luis's solo repos): after the reviewer runs `qb approve` and CI is
-  green, the reviewer merges with `qb merge`.
-- `shared` (Midas org, forks, anything with other contributors): never merge.
-  Approve, then the orchestrator asks Luis.
-- `delegated` (`midas-intelligence/midas-reviewer`): the orchestrator merges with
-  `qb merge`, only after review-codex's `qb approve` of the PR's current head
-  commit (a push after approval needs a new approval) and green CI.
-- Protected paths (`protected:` in `repos.yaml`, e.g. Qubicle's own `rig.yaml`,
-  `CULTURE.md`, `agents/`) always need Luis, even on owned repos. `qb merge`
-  refuses them; approve, then the orchestrator asks Luis.
-- Only merge through `qb merge`. It enforces the rules above.
+- Commit in a worktree. Work from the current target (default branch unless
+  `direct_branches` in repos.yaml authorizes another).
+- Review the exact commit and run tests locally. Only the reviewer runs
+  `qb approve-commit <repo> <sha> --tests "<what passed>"`.
+- `owned`: reviewer ships with `qb push <repo> <sha>`.
+- `delegated`: orchestrator ships with the same command after reviewer approval.
+- A changed target or commit requires rebase, rerun tests and fresh review.
+  Check remote CI after pushing and address failures promptly.
+- `shared` or unlisted: no automatic push or PR. Ask Luis for repo-specific
+  authorization or report the project's constraint.
+- Protected paths always need Luis to authorize and ship, even on owned repos.
+- PRs are exceptions only if remote rules require them or Luis requests one.
+  Use `qb approve` and `qb merge` for an authorized PR fallback. Never bypass
+  protections or force push. Only an authorized PR fallback may push a topic\n  branch directly, never the target branch.
 
 ## Local workspaces
 

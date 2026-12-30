@@ -1,15 +1,16 @@
 # Repos the team works on. Anything not listed is treated as shared.
-#   owned:  your solo repos. Reviewer can merge after approval + green CI.
-#   shared: Midas, forks, anything with other contributors. You merge.
-#   protected: paths in an owned repo that still need you to merge.
+#   owned:  your solo repos. Reviewer pushes after independent review and tests.
+#   shared: Midas, forks, anything with other contributors. No automatic push or PR; ask Luis.
+#   protected: paths that need Luis to authorize and ship.
+# direct_branches: optional additional authorized targets; default branch is standard.
 # qb double-checks: an "owned" repo with other contributors is treated as shared.
 
 repos:
   - repo: LuisL123/qubicle
     policy: owned
-    # Team setup: PRs touching these always need Luis, even on an owned repo.
+    # Team setup: Changes touching these always need Luis, even on an owned repo.
     protected: [rig.yaml, CULTURE.md, agents/, repos.yaml, config.yaml, bin/qb.mjs, bin/lib.mjs]
-  # delegated: the orchestrator merges, after review-codex approves the PR's head commit.
+  # delegated: the orchestrator pushes after review-codex approves the exact commit.
   # CodeQL ("Analyze (python)") cannot run on the free plan, so it is not required.
   - repo: midas-intelligence/midas-reviewer
     policy: delegated
@@ -17,7 +18,7 @@ repos:
     # CI workflows run with the repo's secrets, so changes to them still go to Luis.
     protected: [.github/]
   # EasyShare is separate from Midas: own env, no Midas credentials or repos.
-  # shared = the team never merges it. PRs only, Luis merges everything.
+  # shared = no automatic push or PR. Luis confirms the delivery policy.
   - repo: LuisL123/easyshare
     policy: shared
   # - repo: luis/qubicle
@@ -37,8 +38,8 @@ workspaces:
   - name: midas-crm
     path: ~/qubicle/work/specs/midas-crm
     rules: ~/qubicle/work/specs/midas-crm/README.md
-  # EasyShare is the exception to "no git flow": its rules file says PRs only
-  # (never merge), and the repo entry above is `shared`. Own env, no Midas credentials.
+  # EasyShare has its own rules. Respect shared policy and ask before delivery.
+  # Own env, no Midas credentials.
   - name: easyshare
     path: ~/easyshare
     rules: ~/easyshare/AGENTS.md
