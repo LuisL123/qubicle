@@ -6,13 +6,14 @@ QB_HOME="$HOME/.qubicle"
 PILOT="$QB_HOME/hermes-pilot"
 PROFILE="$PILOT/profile"
 SRC="$PILOT/source"
+LOCAL="$PILOT/local-codex"
 PIN="d8778557d325ba4ad5c7da02ec9717c7e7b72e66"
 NODE="$(command -v node)"
 PY="$(command -v python3)"
 RIG="$(command -v rig)"
 HERMES="$SRC/.hermes/bin/hermes"
 cfg() {
-  "$PY" "$HERE/configure.py" "$1" --profile "$PROFILE" --node "$NODE" \
+  "$PY" "$HERE/configure.py" "$1" --profile "${2:-$PROFILE}" --node "$NODE" \
     --bridge "$HERE/qubicle-mcp.mjs" --qb-home "$QB_HOME" --rig "$RIG" \
     --drafts "$PILOT/drafts" --soul "$HERE/SOUL.md"
 }
@@ -29,6 +30,14 @@ runtime_env() {
     HERMES_HOME="$PROFILE" HERMES_RUNTIME_DIR="$PROFILE/tools" HERMES_DISABLE_LAZY_INSTALLS=1 \
     UV_CACHE_DIR="$PROFILE/cache/uv" TMPDIR="$PROFILE/cache/tmp" XDG_CACHE_HOME="$PROFILE/cache" \
     PYTHONNOUSERSITE=1 UV_NO_CONFIG=1 "$@"
+}
+local_env() {
+  # Separate HOME and CODEX_HOME prevent even the explicit login flow from
+  # discovering existing Codex/Claude credentials or project context.
+  (cd "$LOCAL/home" && env -i HOME="$LOCAL/home" USER="$USER" PATH="$(dirname "$NODE"):$(dirname "$RIG"):/opt/homebrew/bin:/usr/bin:/bin" \
+    CODEX_HOME="$LOCAL/home/.codex" HERMES_HOME="$LOCAL" HERMES_RUNTIME_DIR="$LOCAL/tools" \
+    HERMES_DISABLE_LAZY_INSTALLS=1 UV_CACHE_DIR="$PROFILE/cache/uv" TMPDIR="$PROFILE/cache/tmp" \
+    XDG_CACHE_HOME="$LOCAL/cache" PYTHONNOUSERSITE=1 UV_NO_CONFIG=1 "$@")
 }
 selected_python() {
   "$PY" -B - "$PROFILE" "$SRC" <<'PINNEDPY'
@@ -72,6 +81,32 @@ case "${1:---check}" in
     verify_source
     runtime_env "$(selected_python)" -B "$HERE/smoke-mcp.py" "$HERE/qubicle-mcp.mjs"
     ;;
+  --prepare-local|--smoke-local|--login-local|--chat-local)
+    umask 077
+    verify_source
+    MANAGED_PY="$(selected_python)"
+    cfg local-prepare "$LOCAL"
+    case "$1" in
+      --prepare-local) echo "Isolated ChatGPT/Codex profile ready; no login or provider calls." ;;
+      --smoke-local) local_env "$MANAGED_PY" -B "$HERE/smoke-mcp.py" "$HERE/qubicle-mcp.mjs" local ;;
+      --login-local|--chat-local)
+        [ -t 0 ] && [ -t 1 ] || { echo "Use your own Terminal for OAuth and local chat."; exit 1; }
+        cfg local-ready "$LOCAL"
+        if [ "$1" = "--login-local" ]; then
+          [ ! -e "$LOCAL/auth.json" ] || { echo "Local auth store already exists; inspect it with Hermes before adding another login."; exit 1; }
+          echo "Use a separate official OAuth sign-in. Do not import existing CLI credentials."
+          echo "Sign in only if your account allows this use and paid overage is disabled."
+          local_env "$MANAGED_PY" -B -m hermes_cli.main auth add openai-codex --type oauth --browser
+        else
+          [ -f "$LOCAL/auth.json" ] || { echo "First run --login-local in your Terminal."; exit 1; }
+          echo "Local CLI only. Uses your Codex plan; no API key or paid fallback. Exit when done."
+          read -r -p "Type START LOCAL to start a foreground chat: " answer
+          [ "$answer" = "START LOCAL" ] || { echo "Not started."; exit 1; }
+          local_env "$MANAGED_PY" -B -m hermes_cli.main chat --provider openai-codex -m gpt-6-sol -t qubicle
+        fi
+        ;;
+    esac
+    ;;
   --configure|--keys)
     umask 077
     mkdir -p "$PILOT"
@@ -88,5 +123,5 @@ case "${1:---check}" in
     exec env -i HOME="$HOME" USER="$USER" PATH="$(dirname "$NODE"):$(dirname "$RIG"):/opt/homebrew/bin:/usr/bin:/bin" \
       HERMES_HOME="$PROFILE" HERMES_RUNTIME_DIR="$PROFILE/tools" HERMES_DISABLE_LAZY_INSTALLS=1 "$HERMES" gateway run
     ;;
-  *) echo "Usage: setup-hermes.sh [--check|--prepare|--install-runtime|--smoke|--configure|--keys|--run]"; exit 2 ;;
+  *) echo "Usage: setup-hermes.sh [--check|--prepare|--install-runtime|--smoke|--prepare-local|--smoke-local|--login-local|--chat-local|--configure|--keys|--run]"; exit 2 ;;
 esac

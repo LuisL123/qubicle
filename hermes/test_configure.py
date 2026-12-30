@@ -3,7 +3,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
-from configure import config, prepare, ready, valid_values, env_contents, atomic, KEYS, POLICY
+from configure import config, local_config, local_ready, prepare, ready, valid_values, env_contents, atomic, KEYS, POLICY
 
 
 def payload():
@@ -41,6 +41,32 @@ class TestPilotConfig(unittest.TestCase):
             (p/"SOUL.md").unlink()
             (p/"SOUL.md").symlink_to(p/"config.yaml")
             with self.assertRaises(ValueError): prepare(p,payload(),"test soul")
+
+    def test_local_profile_isolated_and_fail_closed(self):
+        c=local_config(Path("/node"),Path("/bridge"),Path("/qb"),Path("/rig"),Path("/drafts"))
+        self.assertEqual(c["model"]["provider"], "openai-codex")
+        self.assertEqual(c["model"]["openai_runtime"], "auto")
+        self.assertFalse(c["auth"]["adopt_external_logins"])
+        self.assertEqual(c["fallback_providers"], [])
+        self.assertTrue(c["auxiliary"]["free_only"])
+        self.assertFalse(c["memory"]["memory_enabled"])
+        self.assertFalse(c["auxiliary"]["background_review"]["enabled"])
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"local"
+            prepare(p,c,"local soul")
+            local_ready(p,c,"local soul")
+            self.assertEqual(stat.S_IMODE((p/"home"/".codex").stat().st_mode),0o700)
+            atomic(p/".env","OPENAI_API_KEY=fixture")
+            with self.assertRaises(ValueError): local_ready(p,c,"local soul")
+            (p/".env").unlink()
+            atomic(p/"home"/".codex"/"auth.json","fixture")
+            with self.assertRaises(ValueError): local_ready(p,c,"local soul")
+            (p/"home"/".codex"/"auth.json").unlink()
+            (p/"auth.json").symlink_to(p/"config.yaml")
+            with self.assertRaises(ValueError): local_ready(p,c,"local soul")
+            (p/"auth.json").unlink()
+            atomic(p/"config.yaml",json.dumps({**c,"fallback_providers":[{"provider":"anthropic"}]}))
+            with self.assertRaises(ValueError): local_ready(p,c,"local soul")
 
     def test_credential_validation_and_ready(self):
         self.assertTrue(valid_values(values()))

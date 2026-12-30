@@ -2,6 +2,7 @@
 import asyncio
 import importlib.metadata as metadata
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -40,6 +41,19 @@ assert set(cfg["mcp_servers"]) == {"qubicle"}
 assert set(_get_platform_tools(cfg, "discord")) == {"qubicle"}
 assert set(_get_platform_tools(cfg, "cli")) == {"qubicle"}
 assert set(cfg["mcp_servers"]["qubicle"]["tools"]["include"]) == {"qubicle_status","qubicle_feed","qubicle_inbox","qubicle_answer"}
+if len(sys.argv) > 2 and sys.argv[2] == "local":
+    from agent.credential_sources import adopt_external_logins_enabled
+    assert not adopt_external_logins_enabled()
+    assert cfg["model"]["provider"] == "openai-codex"
+    assert cfg["model"]["openai_runtime"] == "auto"
+    assert cfg["fallback_providers"] == []
+    assert cfg["auxiliary"]["free_only"] is True
+    assert not cfg["memory"]["memory_enabled"]
+    assert not cfg["auxiliary"]["background_review"]["enabled"]
+    assert Path.home() == Path(os.environ["HERMES_HOME"]) / "home"
+    assert not any(Path(os.environ["CODEX_HOME"]).iterdir())
+    assert "OPENAI_API_KEY" not in os.environ
+    print("Local Codex policy: isolated home, no borrowed logins, API key, paid fallback or native Codex tools")
 print("Hermes configuration: only Qubicle toolset on Discord and CLI")
 print("Anthropic", metadata.version("anthropic"), "Discord", metadata.version("discord.py"), "MCP SDK", metadata.version("mcp"))
 with tempfile.TemporaryDirectory() as home:

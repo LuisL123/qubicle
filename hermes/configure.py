@@ -58,6 +58,40 @@ def config(node, bridge, qb_home, rig, drafts):
     }
 
 
+def local_config(node, bridge, qb_home, rig, drafts):
+    payload = config(node, bridge, qb_home, rig, drafts)
+    payload.update({
+        "model": {"provider": "openai-codex", "default": "gpt-6-sol", "openai_runtime": "auto"},
+        "auth": {"adopt_external_logins": False, "codex_login_flow": "browser"},
+        "fallback_providers": [],
+        "platform_toolsets": {"cli": ["qubicle"], "discord": ["qubicle"]},
+        "memory": {"memory_enabled": False, "user_profile_enabled": False, "write_approval": True},
+        "skills": {"write_approval": True, "project_discovery": False, "external_dirs": [], "auto_load": [], "inline_shell": False},
+        "auxiliary": {"free_only": True, "background_review": {"enabled": False}},
+        "plugins": {"auto_update_check_hours": 0, "auto_apply": False},
+    })
+    return payload
+
+
+def local_ready(path, payload, soul):
+    # Refuse API keys, externally sourced credentials and altered policy.
+    private_dir(path)
+    for name, expected in (("config.yaml", json.dumps(payload, indent=2) + "\n"), ("SOUL.md", soul)):
+        p = path / name
+        if p.is_symlink() or not p.is_file() or p.read_text() != expected:
+            raise ValueError("Local pilot policy changed; inspect instead of launching.")
+    for name in (".env", "auth.json"):
+        p = path / name
+        if p.is_symlink() or (p.exists() and (not p.is_file() or p.stat().st_mode & 0o077)):
+            raise ValueError("Local pilot credentials must be private regular files.")
+    if (path / ".env").exists() and (path / ".env").read_text().strip():
+        raise ValueError("Local pilot is OAuth only; remove unexpected .env settings.")
+    private_dir(path / "home")
+    private_dir(path / "home" / ".codex")
+    if any((path / "home" / ".codex").iterdir()):
+        raise ValueError("Unexpected standalone Codex state in the isolated home.")
+
+
 def private_dir(path):
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     info = path.lstat()
@@ -145,7 +179,7 @@ def credentials(path, rotate):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=["prepare", "check", "credentials", "rotate", "ready"])
+    ap.add_argument("action", choices=["prepare", "check", "credentials", "rotate", "ready", "local-prepare", "local-ready"])
     ap.add_argument("--profile", required=True, type=Path)
     ap.add_argument("--node", required=True, type=Path)
     ap.add_argument("--bridge", required=True, type=Path)
@@ -155,6 +189,13 @@ def main():
     ap.add_argument("--soul", required=True, type=Path)
     a = ap.parse_args()
     payload = config(a.node, a.bridge, a.qb_home, a.rig, a.drafts)
+    if a.action in {"local-prepare", "local-ready"}:
+        payload = local_config(a.node, a.bridge, a.qb_home, a.rig, a.drafts)
+        soul = a.soul.read_text().replace("private Discord front door", "private local front door")
+        if a.action == "local-prepare":
+            prepare(a.profile, payload, soul)
+        local_ready(a.profile, payload, soul)
+        return
     if a.action == "check":
         print("Pilot profile:", "prepared" if (a.profile / "config.yaml").is_file() else "not prepared")
         print("Credentials:", "present and locally valid" if ready(a.profile) else "not configured")
