@@ -53,9 +53,20 @@ To stop everything: `rig down qubicle --snapshot` (`qb open` brings it back).
 ```sh
 qb status                # mode, open questions, seats
 qb inbox                 # decisions waiting on you
-qb answer <id> "yes"     # reply; the asking seat gets it
+qb answer <id> "yes"     # save and deliver the reply
+qb deliver --dry         # saved replies awaiting confirmed delivery
 qb mode away             # questions and digests ping your phone on Discord
 ```
+
+A reply is saved before sending. The watchdog tick retries known pre-send
+interactive-prompt refusals (up to 12 attempts, 5–30 minute backoff). Other
+failures are treated as uncertain, never automatically repeated. Retries require
+the same verified seat process and unchanged goal fingerprints; otherwise
+inspect and deliver manually. Inspect the
+seat first, then use `qb deliver <id> --retry-uncertain` only if it did not arrive.
+For exhausted retries, `qb deliver <id>` starts another bounded attempt. Never
+answer the same ask again. A crashed send can leave its per-ask lock; inspect the
+seat and saved decision before removing that lock manually.
 
 Digests run at 9:00 and 19:00, plus a pulse every 3h while you're away.
 

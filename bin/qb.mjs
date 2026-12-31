@@ -39,7 +39,11 @@ function readJson(file, fallback) {
 }
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, file);
+  } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
 }
 
 // ---------- mode ----------
@@ -134,13 +138,97 @@ function cmdInbox() {
   }
 }
 
+// Claim an ask before changing or delivering it. A crash leaves the lock for
+// inspection rather than risking a second delivery.
+function withAskLock(id, fn) {
+  if (!/^[a-z0-9]{6}$/.test(id || "")) die("invalid ask ID");
+  mkdirs();
+  const lock = p("inbox", `${id}.lock`);
+  try { fs.mkdirSync(lock, { mode: 0o700 }); }
+  catch (e) { if (e.code === "EEXIST") return false; throw e; }
+  try { return fn(p("inbox", `${id}.json`)); }
+  finally { fs.rmdirSync(lock); }
+}
+
+function deliveryScope(ask) {
+  try {
+    const info = JSON.parse(run("rig", ["ps", "--no-cleanup", "--nodes", "--rig", RIG,
+      "--session", ask.from, "--json", "--fields", "canonicalSessionName,identityVerdict,rigId"], { timeout: 15_000 }));
+    const n = info.entries?.find(x => x.canonicalSessionName === ask.from);
+    const v = n?.identityVerdict, pid = v?.evidence?.observedPid;
+    if (v?.verdict !== "verified" || !n.rigId || !v.nodeId || !Number.isInteger(pid)) return null;
+    const started = run("ps", ["-p", String(pid), "-o", "lstart="], { timeout: 5000 });
+    if (!started) return null;
+    const goals = readJson(p("goals.json"), {});
+    const fingerprints = Object.keys(goals).sort().map(key => {
+      const f = goals[key].file;
+      return [key, typeof f === "string" && fs.existsSync(f) ? sha(f) : null];
+    });
+    if (ask.project && /^[\w.-]+$/.test(ask.project)) {
+      const f = goalFile(ask.project); fingerprints.push([ask.project, fs.existsSync(f) ? sha(f) : null]);
+    }
+    return crypto.createHash("sha256").update(JSON.stringify([n.rigId, v.nodeId, pid, started, fingerprints])).digest("hex");
+  } catch { return null; }
+}
+
+function queueDelivery(ask, message) {
+  ask.delivery = { state: "pending", message, attempts: 0, nextAttempt: now(), scope: deliveryScope(ask) };
+}
+
+// Record uncertain before the send. Never automatically repeat an ambiguous
+// result or crash; only explicit pre-send refusals qualify for retry.
+function deliverDecision(file, ask, { retryUncertain = false, immediate = false } = {}) {
+  const d = ask?.delivery;
+  if (!d || d.state === "sent") return "already sent";
+  if (d.state === "scope-changed") return "seat identity or goal changed; inspect and deliver manually";
+  if (d.state === "uncertain" && !retryUncertain) return "delivery uncertain; inspect seat before qb deliver " + ask.id + " --retry-uncertain";
+  if (d.state === "exhausted" && !immediate) return "retry limit reached; qb deliver " + ask.id;
+  if (!immediate && Date.parse(d.nextAttempt) > Date.now()) return "waiting to retry";
+  if (!/^(lead-orchestrator|build-codex|build-claude|build-grunt|review-codex)@qubicle$/.test(ask.from || "")) {
+    d.state = "uncertain"; writeJson(file, ask); return "unrecognized seat; inspect manually";
+  }
+  if (d.attempts > 0 && (!d.scope || deliveryScope(ask) !== d.scope)) {
+    d.state = "scope-changed"; writeJson(file, ask);
+    return "seat identity or goal changed; inspect and deliver manually";
+  }
+  if (immediate && (d.state === "exhausted" || retryUncertain)) d.attempts = 0;
+  d.attempts += 1;
+  d.state = "uncertain";
+  d.lastAttempt = now();
+  writeJson(file, ask);
+  const result = spawnSync("rig", ["send", ask.from, d.message], { encoding: "utf8", timeout: 30_000 });
+  if (result.status === 0) { d.state = "sent"; d.sentAt = now(); }
+  else if (result.status !== null && atInteractivePrompt(`${result.stderr || ""}${result.stdout || ""}`)) {
+    d.state = !d.scope ? "scope-changed" : d.attempts >= 12 ? "exhausted" : "pending";
+    d.nextAttempt = new Date(Date.now() + Math.min(30, 5 * d.attempts) * 60000).toISOString();
+  }
+  writeJson(file, ask);
+  return d.state;
+}
+
+function cmdDeliver(argv = []) {
+  const {opts, pos: [id]} = parseArgs(argv);
+  if (opts["retry-uncertain"] && !id) die("--retry-uncertain requires one inspected ask ID");
+  if (!fs.existsSync(p("inbox"))) return;
+  const ids = id ? [id] : fs.readdirSync(p("inbox")).filter(f => /^[a-z0-9]{6}\.json$/.test(f)).map(f => f.slice(0,-5));
+  for (const key of ids) {
+    if (!/^[a-z0-9]{6}$/.test(key)) die("invalid ask ID");
+    const file = p("inbox", `${key}.json`), ask = readJson(file);
+    if (!ask?.delivery || ask.delivery.state === "sent") { if (id) console.log("No pending delivery."); continue; }
+    if (opts.dry) { console.log(`${key}: ${ask.delivery.state} (${ask.delivery.attempts} attempts)`); continue; }
+    if (!id && ask.delivery.state !== "pending") continue;
+    const result = withAskLock(key, f => deliverDecision(f, readJson(f), { retryUncertain: !!opts["retry-uncertain"], immediate: !!id }));
+    if (id || result !== "waiting to retry") console.log(`${key}: ${result === false ? "busy/locked; inspect before retry" : result}`);
+  }
+}
+
 function cmdAnswer([id, ...rest]) {
   const text = rest.join(" ");
   if (!id || !text) die('usage: qb answer <id> "<reply>"');
-  const file = p("inbox", `${id}.json`);
+  const done = withAskLock(id, file => {
   const ask = readJson(file);
-  if (!ask) die(`no ask with id ${id}`);
-  if (ask.status !== "open") die(`${id} is already ${ask.status}`);
+  if (!ask) throw new Error(`no ask with id ${id}`);
+  if (ask.status !== "open") throw new Error(`${id} is already ${ask.status}; inspect qb deliver --dry`);
   let msg;
   if (ask.kind === "proposal") {
     const approved = /^(go ahead|yes|ok|okay|approve|approved|do it|sure)\b/i.test(text.trim());
@@ -154,24 +242,31 @@ function cmdAnswer([id, ...rest]) {
     msg = `[Luis] re ${id} ("${ask.question.slice(0, 80)}"): ${text}`;
     if (ask.project) logDecision(ask.project, `${seat(ask.from)} asked: ${ask.question} → Luis: ${text}`);
   }
+  queueDelivery(ask, msg);
   writeJson(file, ask);
   feed({ level: "answer", id, text });
-  const ok = rigSend(ask.from, msg);
-  console.log(ok ? `sent to ${ask.from}` : `saved, but ${ask.from} is not running. Answer again once the rig is up.`);
+  const result = deliverDecision(file, ask);
+  console.log(result === "sent" ? `sent to ${ask.from}` : `answer saved; delivery ${result}. Check qb deliver --dry, not qb answer again.`);
+  return true;
+  });
+  if (!done) die(`${id} is locked; inspect before retry`);
 }
 
 function cmdClose([id, ...rest]) {
   const why = rest.join(" ") || "no longer needed";
   if (!id) die('usage: qb close <id> "why"   (retire a stale or superseded ask)');
-  const file = p("inbox", `${id}.json`);
+  const done = withAskLock(id, file => {
   const ask = readJson(file);
-  if (!ask) die(`no ask with id ${id}`);
-  if (ask.status !== "open") die(`${id} is already ${ask.status}`);
+  if (!ask) throw new Error(`no ask with id ${id}`);
+  if (ask.status !== "open") throw new Error(`${id} is already ${ask.status}`);
   Object.assign(ask, { status: "closed", answer: why, answered: now() });
   writeJson(file, ask);
   feed({ level: "answer", id, text: `closed: ${why}` });
   if (ask.project) logDecision(ask.project, `${seat(ask.from)} closed its ask: ${ask.question} (${why})`);
   console.log(`${id} closed`);
+  return true;
+  });
+  if (!done) die(`${id} is locked; inspect before retry`);
 }
 
 let lastRigSendError = "";
@@ -664,12 +759,18 @@ function cmdTick() {
   mkdirs();
   for (const a of openAsks()) {
     if (a.kind !== "proposal" || Date.now() < Date.parse(a.deadline)) continue;
-    Object.assign(a, { status: "approved", answer: "no objection (deadline passed)", answered: now() });
-    writeJson(p("inbox", `${a.id}.json`), a);
-    logDecision(a.project, `${seat(a.from)} proposed: ${a.question} → approved by silence`);
-    feed({ level: "answer", id: a.id, text: "No objection by the deadline, going ahead" });
-    rigSend(a.from, `[qb] re ${a.id}: no objection by the deadline. Go ahead with "${a.question.slice(0, 80)}".`);
+    withAskLock(a.id, file => {
+      const current = readJson(file);
+      if (current?.status !== "open" || current.kind !== "proposal" || !Number.isFinite(Date.parse(current.deadline)) || Date.now() < Date.parse(current.deadline)) return;
+      Object.assign(current, { status: "approved", answer: "no objection (deadline passed)", answered: now() });
+      queueDelivery(current, `[qb] re ${current.id}: no objection by the deadline. Go ahead with "${current.question.slice(0, 80)}".`);
+      writeJson(file, current);
+      logDecision(current.project, `${seat(current.from)} proposed: ${current.question} → approved by silence`);
+      feed({ level: "answer", id: current.id, text: "No objection by the deadline, going ahead" });
+      deliverDecision(file, current);
+    });
   }
+  try { cmdDeliver(); } catch (e) { log(`decision delivery error: ${e.message}`); }
   const locks = readJson(p("goals.json"), {});
   let dirty = false;
   for (const [project, l] of Object.entries(locks)) {
@@ -1041,6 +1142,11 @@ function cmdWorkspaces() {
 function cmdStatus() {
   console.log(`mode:   ${getMode()}`);
   console.log(`asks:   ${openAsks().length} waiting on you (qb inbox)`);
+  if (fs.existsSync(p("inbox"))) {
+    const pending = fs.readdirSync(p("inbox")).filter(f => f.endsWith(".json"))
+      .map(f => readJson(p("inbox", f))).filter(a => a?.delivery && a.delivery.state !== "sent").length;
+    if (pending) console.log(`delivery: ${pending} saved decision(s) not confirmed sent (qb deliver --dry)`);
+  }
   const ps = spawnSync("rig", ["ps", "--nodes", "--rig", RIG], { encoding: "utf8" });
   console.log("\n" + ((ps.stdout || "").trim() || (ps.stderr || "").trim() || "rig: not reachable. Run scripts/boot.sh"));
 }
@@ -1055,6 +1161,7 @@ const HELP = `qb: Qubicle helper
   qb mode [active|away]         show or set your mode
   qb inbox                      decisions waiting on you
   qb answer <id> "<reply>"      answer one; the asking seat gets it
+  qb deliver [id] [--dry]       pending answer deliveries (tick retries refusals)
   qb feed [--n 20]              recent notifications
 
   qb goal <project> [--init|--lock|--unlock]     show, start, lock or unlock a project's GOAL.md
@@ -1082,7 +1189,7 @@ const HELP = `qb: Qubicle helper
 
 const [cmd, ...args] = process.argv.slice(2);
 const table = {
-  status: cmdStatus, mode: cmdMode, inbox: cmdInbox, answer: cmdAnswer, close: cmdClose, heal: cmdHeal, feed: cmdFeed,
+  status: cmdStatus, mode: cmdMode, inbox: cmdInbox, answer: cmdAnswer, deliver: cmdDeliver, close: cmdClose, heal: cmdHeal, feed: cmdFeed,
   ask: cmdAsk, notify: cmdNotify, wt: cmdWt, policy: cmdPolicy, approve: cmdApprove,
   "approve-commit": cmdApproveCommit, push: cmdPush, merge: cmdMerge, digest: cmdDigest, open: cmdOpen, relaunch: cmdRelaunch, workspaces: cmdWorkspaces,
   goal: cmdGoal, decide: cmdDecide, propose: cmdPropose, tick: cmdTick, critique: cmdCritique, blind: cmdBlind, watch: cmdWatch, sandbox: cmdSandbox, usage: cmdUsage,
