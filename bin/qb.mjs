@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { parseArgs, checksGreen, protectedHits, missedDigest, staleDigests, quietSinceLastDigest, delegatedMergeProblems, reaskChurn, needsFreshLaunch, atInteractivePrompt, githubRepoFromRemote, directPushProblems, directBranchRuleProblem } from "./lib.mjs";
+import { parseArgs, checksGreen, protectedHits, missedDigest, staleDigests, isDigestOutput, quietSinceLastDigest, delegatedMergeProblems, reaskChurn, needsFreshLaunch, atInteractivePrompt, githubRepoFromRemote, directPushProblems, directBranchRuleProblem } from "./lib.mjs";
 
 const ROOT = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "..");
 const HOME = process.env.QUBICLE_HOME || path.join(os.homedir(), ".qubicle");
@@ -1023,6 +1023,18 @@ function mergeDelegated(repo, pr) {
 
 // ---------- digests ----------
 
+function cmdPulseNoop([id]) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{4}-pulse$/.test(id || "")) die("usage: qb pulse-noop <exact pulse ID>");
+  if (process.env.OPENRIG_SESSION_NAME && process.env.OPENRIG_SESSION_NAME !== ORCH) die("only the orchestrator records pulse completion");
+  const prompt = p("digests", `.${id}.prompt.md`);
+  if (!fs.existsSync(prompt) || !fs.lstatSync(prompt).isFile() ||
+      !fs.readFileSync(prompt, "utf8").includes(`qb pulse-noop ${id}`)) die("no matching pulse prompt requested this receipt");
+  if (fs.existsSync(p("digests", `${id}.md`))) die("pulse already has real output");
+  try { fs.writeFileSync(p("digests", `${id}.noop`), "NOOP\n", {flag: "wx", mode: 0o600}); }
+  catch (e) { if (e.code !== "EEXIST") throw e; }
+  console.log("NOOP recorded");
+}
+
 function cmdDigest([kind]) {
   if (!["morning", "evening", "pulse"].includes(kind)) die("usage: qb digest morning|evening|pulse");
   if (kind === "pulse" && getMode() !== "away") { log("qb: active, skipping pulse"); return; }
@@ -1034,18 +1046,24 @@ function cmdDigest([kind]) {
   }
   mkdirs();
   const stamp = local().replace(" ", "T").replace(":", "");
-  const out = p("digests", `${stamp}-${kind}.md`);
-  const last = fs.readdirSync(p("digests")).filter((f) => f.endsWith(".md")).sort().pop();
+  const id = `${stamp}-${kind}`;
+  const out = p("digests", `${id}.md`);
+  const last = fs.readdirSync(p("digests")).filter(isDigestOutput).sort().pop();
   const template = fs.readFileSync(path.join(ROOT, "prompts", `${kind}.md`), "utf8");
   const prompt = template
     .replaceAll("{{NOW}}", new Date().toString())
     .replaceAll("{{MODE}}", getMode())
     .replaceAll("{{LAST}}", last ? p("digests", last) : "none yet")
     .replaceAll("{{OUT}}", out)
+    .replaceAll("{{PULSE_ID}}", id)
     .replaceAll("{{REPOS}}", path.join(ROOT, "repos.yaml"))
     .replaceAll("{{OPEN_ASKS}}", String(openAsks().length));
   const promptFile = p("digests", `.${stamp}-${kind}.prompt.md`);
-  fs.writeFileSync(promptFile, prompt);
+  // Minute-stamped prompts are immutable: a duplicate launch must not reuse an old receipt.
+  if (kind === "pulse") {
+    try { fs.writeFileSync(promptFile, prompt, {flag: "wx"}); }
+    catch (e) { if (e.code === "EEXIST") { log("qb: pulse already requested this minute"); return; } throw e; }
+  } else fs.writeFileSync(promptFile, prompt);
   const ok = rigSend(ORCH, `[qb digest ${kind}] Read and follow ${promptFile}`);
   if (!ok) macNotify("Qubicle", `Couldn't reach the orchestrator for the ${kind} digest. Is the rig up?`);
 }
@@ -1183,6 +1201,7 @@ const HELP = `qb: Qubicle helper
   qb approve <owner/repo> <pr>                   PR fallback: mark reviewed
   qb merge <owner/repo> <pr>                     PR fallback: approved, green, owned/delegated only
   qb digest morning|evening|pulse                ask the orchestrator for a digest
+  qb pulse-noop <pulse ID>                       (orchestrator) record checked, no update
   qb workspaces                                  local (non-GitHub) workspaces
   qb close <id> "why"                            retire a stale or superseded ask
   qb heal                                        relaunch seats with no Claude/Codex running`;
@@ -1191,7 +1210,7 @@ const [cmd, ...args] = process.argv.slice(2);
 const table = {
   status: cmdStatus, mode: cmdMode, inbox: cmdInbox, answer: cmdAnswer, deliver: cmdDeliver, close: cmdClose, heal: cmdHeal, feed: cmdFeed,
   ask: cmdAsk, notify: cmdNotify, wt: cmdWt, policy: cmdPolicy, approve: cmdApprove,
-  "approve-commit": cmdApproveCommit, push: cmdPush, merge: cmdMerge, digest: cmdDigest, open: cmdOpen, relaunch: cmdRelaunch, workspaces: cmdWorkspaces,
+  "approve-commit": cmdApproveCommit, push: cmdPush, merge: cmdMerge, digest: cmdDigest, "pulse-noop": cmdPulseNoop, open: cmdOpen, relaunch: cmdRelaunch, workspaces: cmdWorkspaces,
   goal: cmdGoal, decide: cmdDecide, propose: cmdPropose, tick: cmdTick, critique: cmdCritique, blind: cmdBlind, watch: cmdWatch, sandbox: cmdSandbox, usage: cmdUsage,
 };
 if (!cmd || cmd === "help" || cmd === "-h" || cmd === "--help") console.log(HELP);

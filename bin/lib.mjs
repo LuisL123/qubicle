@@ -78,14 +78,17 @@ export function missedDigest(localStamp, files) {
   return null;
 }
 
-// Digest prompts sent to the orchestrator that never produced their output file.
+// Only actual output is prior digest context; prompt files and silent receipts are not.
+export const isDigestOutput = (name) => /^\d{4}-\d{2}-\d{2}T\d{4}-(morning|evening|pulse)\.md$/.test(name);
+
+// Digest prompts sent to the orchestrator that never produced output or an exact quiet-pulse receipt.
 // prompts: [{name, ageMin}] for ".<stamp>-<kind>.prompt.md" files. Returns the names
 // (without the leading dot and .prompt.md) older than minAge with no output yet.
 export function staleDigests(prompts, files, minAge = 30, maxAge = 360) {
   return prompts
     .filter((x) => x.ageMin >= minAge && x.ageMin <= maxAge)
     .map((x) => x.name.replace(/^\./, "").replace(/\.prompt\.md$/, ""))
-    .filter((base) => !files.includes(`${base}.md`));
+    .filter((base) => !files.includes(`${base}.md`) && !(base.endsWith("-pulse") && files.includes(`${base}.noop`)));
 }
 
 // True when nothing worth a pulse happened since the last digest: only

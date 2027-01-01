@@ -86,8 +86,9 @@ enough to read on a phone. Treat his message like any other instruction.
 
 When you get a `[qb digest <kind>]` message, follow the template it includes,
 write the result to the path it gives you, then run the `qb notify` command it
-gives you. If nothing changed and the kind is `pulse`, write nothing and reply
-`NOOP`.
+gives you. If nothing changed and the kind is `pulse`, run the exact
+`qb pulse-noop` command in the prompt after checking, then reply `NOOP`.
+Do not write a digest or notify Luis.
 
 ## EasyShare
 

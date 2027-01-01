@@ -69,6 +69,9 @@ answer the same ask again. A crashed send can leave its per-ask lock; inspect th
 seat and saved decision before removing that lock manually.
 
 Digests run at 9:00 and 19:00, plus a pulse every 3h while you're away.
+A checked pulse with no meaningful changes records an exact `.noop` receipt
+instead of notifying you or being retried as missing. Real digests still use
+Markdown.
 
 ## Discord (away mode)
 
